@@ -1,8 +1,8 @@
 # Gap Loop Protocol (GLP)
 
-> **An open protocol that lets any running application send unhandled gaps and reproducible fix kits to one operator hub so humans and coding agents can push verified data patches or code releases straight back into production.**
+> **An open, MCP-native protocol that lets any running application expose unhandled gaps and reproducible fix kits on a single `/glp` endpoint so coding agents and operator hubs can ship verified data patches or code releases straight back into production.**
 
-*Status: Draft Specification v0.2 · Open for discussion and reference implementations*
+*Status: Draft Specification v0.3 · Written as both a wire spec and an implementation guide for engineers and coding agents*
 
 ---
 
@@ -13,135 +13,141 @@ Every production app—especially AI-powered apps—hits **gaps**: an AI gives a
 Today, every app builds its own fragile admin inbox, Slack/email alerts, bug-export scripts, and release glue. Connecting $N$ production apps to $M$ operator tools creates an **$N \times M$ integration problem**.
 
 The **[Model Context Protocol (MCP)](https://modelcontextprotocol.io)** solved how *agents pull tools and context* (`Agent → Tools`).  
-**GLP solves the closed-loop counterpart:** how *running applications escalate unhandled gaps to an operator (human + coding agents) and ingest verified fixes back into production* (`App ↔ Operator`).
+**GLP builds directly on MCP** to solve the closed-loop counterpart: how *running applications surface unhandled gaps to an operator (human + coding agents) and ingest verified fixes back into production* (`App ↔ Operator`).
 
 ```text
   MCP:   Coding Agent  ──────────▶  Tools & Data Sources
-  GLP:   Production App ─────────▶  Operator Hub (Human + Agents) ──▶ Verified Fix
+  GLP:   Production App ◀── /glp ─▶ Operator / Coding Agent / Hub ──▶ Verified Fix
 ```
 
 ---
 
 ## Architecture
 
+Every GLP App exposes **one endpoint: `/glp`**, speaking standard **MCP Streamable HTTP (JSON-RPC 2.0)**.
+
+- **Day 1 (zero infrastructure):** Point any MCP-capable coding agent (Antigravity, Claude Code, Cursor, Codex) straight at `https://<app>/glp` with a Bearer token. No hub, no bridge, no translation layer.
+- **At scale ($N$ apps):** Put a thin **GLP Hub** in front of $N$ `/glp` endpoints to aggregate gaps, run multi-agent review, send alerts, and render human approval forms straight from each app's `tools/list` JSON Schemas.
+
 ```text
 +-----------------------+   +-----------------------+   +-----------------------+
 |   GLP App (Producer)  |   |   GLP App (Producer)  |   |   GLP App (Producer)  |
 |   e.g. AI Chat App    |   |   e.g. Design Parser  |   |   e.g. Any SaaS App   |
-|   exposes /_loop/*    |   |   exposes /_loop/*    |   |   exposes /_loop/*    |
+|   POST/GET /glp (MCP) |   |   POST/GET /glp (MCP) |   |   POST/GET /glp (MCP) |
 +-----------+-----------+   +-----------+-----------+   +-----------+-----------+
             |                           |                           |
             +---------------------------+---------------------------+
-                                        |  HTTPS + JSON (Bearer Auth)
-                                        |  + optional signed outbox webhook
+                                        |  Standard MCP Streamable HTTP (Bearer Auth)
+                                        |  POST /glp (pull & actions)
+                                        |  GET  /glp (optional resumable SSE push)
                                         v
 +-------------------------------------------------------------------------------+
-|                           GLP Hub (Operator Host)                             |
+|               Coding Agent (Direct)  OR  GLP Hub (Multi-App)                  |
 |                                                                               |
-|  • Unified multi-app inbox (ranked by real user demand)                       |
-|  • Dynamic action forms (auto-rendered from each app's JSON Schema)           |
-|  • One-click Evidence Kit export / local worktree handoff                     |
-|  • Optional MCP Server export (4 tools for coding agents)                     |
-|  • Pluggable alerts (OS tray, Slack, email, custom — Hub's choice)            |
+|  • Direct: any MCP coding agent calls tools on /glp immediately               |
+|  • Hub: unified demand-ranked inbox across N apps + dynamic schema forms      |
+|  • Compression Pyramid (Agent Room → Technical Brief → Human Brief)           |
+|  • Human approval gate + swappable executors (Live Data, CI/CD, Direct VPS)   |
 +-------------------------------------------------------------------------------+
 ```
 
-### Participants
+### Why `/glp` instead of `/mcp`?
 
-1. **GLP App (Producer):** Any running application that detects unhandled gaps, owns its own gap inbox in its database, and exposes the 4 `/_loop/*` HTTP+JSON endpoints.
-2. **GLP Hub (Operator Host):** A desktop, web, or CLI console that connects to any number of GLP Apps, ranks open gaps by demand, renders action forms from each app's manifest, alerts the operator via whichever channel they prefer, and bridges fix kits to coding agents.
-3. **Coding Agents (Consumers):** Any AI coding agent (Antigravity, Claude Code, Codex, Cursor, etc.) pulling fix kits from the Hub natively or via MCP.
+- **No collision with user-facing MCP:** An app can expose a customer-facing MCP server at `/mcp` while keeping operator gap-loop tools cleanly isolated at `/glp`.
+- **Uniform across every app:** Every app uses the exact same path (`/glp`), making reverse-proxy rules trivial (for example, returning `404` on `/glp` at your public ingress and allowing `/glp` only over Tailscale / private network).
 
 ---
 
 ## Core Principles
 
-1. **The app owns the inbox.** Gaps, evidence, and state live in the app's own database. Hubs and alert channels (Slack, email, desktop) are replaceable views and bells—if a Hub is offline for a week, nothing is lost.
-2. **Manifest-driven actions (like MCP tools).** Every app declares its actions—both instant **data** updates (zero deploy) and versioned **code** releases—using **JSON Schema** in `GET /_loop/manifest`. One Hub operates completely different apps with zero app-specific UI code.
-3. **Demand-ranked deduplication.** Apps group recurring gaps by `signature` and increment `demandCount`, so operators always fix what affects the most users first.
-4. **Explicit privacy boundaries.** Every Evidence Kit declares `pii` (`none`, `redacted`, `present`) and must never include credentials or API keys.
+1. **The app owns the inbox.** Gaps, unique-visitor demand counts, evidence, and the event log live in the app's own database. Hubs, agents, and alert channels are replaceable views—if every client is offline for a week, nothing is lost.
+2. **One protocol (MCP native).** Do not invent a custom REST API plus a separate MCP bridge. `/glp` speaks standard MCP Streamable HTTP (`initialize`, `tools/list`, `tools/call`) directly.
+3. **Schema-driven actions (`data` vs. `code`).** Every app declares its tools with standard JSON Schema `inputSchema` and `_meta.kind` (`"data"` for instant zero-deploy fixes, `"code"` for verified code releases). One Hub operates completely different apps with zero app-specific UI code.
+4. **Unique-visitor demand deduplication.** Apps group recurring gaps by `signature` and count **unique visitors/users** in `demandCount`, so one noisy user cannot inflate priority.
+5. **Explicit privacy boundaries.** Every Evidence Kit declares `pii` (`"none"`, `"redacted"`, or `"present"`) and must never include credentials, tokens, or API keys.
+6. **Start with the simplest delivery tier.** Implement `POST /glp` first with scheduled pull. Only add SSE push or outbound webhooks when latency actually justifies them.
 
 ---
 
-## Wire Specification (v0.2)
+## Wire Specification (v0.3)
 
-GLP has **4 HTTP+JSON endpoints** and **1 optional outbound webhook event**.
+### Endpoint & Auth
 
-### Authentication & Errors
-
-- **Hub → App:** `Authorization: Bearer <LOOP_SECRET>` over HTTPS (or `127.0.0.1` in local dev), verified with constant-time comparison.
-- **App → Hub webhook:** `X-Loop-Signature: sha256=<hex_hmac>` computed over the raw request body using the same secret.
-- **Errors:** Standard HTTP status codes (`400`, `401`, `404`, `409`, `422`) with `{ "error": "<machine_code>", "message": "<human_message>" }`.
+- **Path:** `/glp` (HTTPS in production, or localhost / Tailnet for private-only access).
+- **Auth:** `Authorization: Bearer <GLP_SECRET>`, verified with constant-time comparison (`timingSafeEqual`). Reject missing/wrong tokens with HTTP `401`.
+- **Stateless `POST /glp`:** Accepts JSON-RPC 2.0 requests (`Content-Type: application/json`) and returns JSON-RPC 2.0 responses (or HTTP `202` with empty body for client notifications such as `notifications/initialized`).
+- **Optional `GET /glp`:** If Tier 2 SSE push is not enabled, return HTTP `405 Method Not Allowed`. If enabled, accept `Accept: text/event-stream` and stream JSON-RPC notifications with `Last-Event-ID` replay (see Delivery & Push Tiers below).
 
 ---
 
-### 1. `GET /_loop/manifest`
+### Standard MCP Methods on `POST /glp`
 
-Declares the app and every action the operator (or agent) can run on its gaps.
+#### 1. `initialize`
+
+Returns app identity and capabilities:
 
 ```json
 {
-  "protocolVersion": "0.2",
-  "app": {
-    "id": "knowledge-chat",
-    "name": "Knowledge Chat",
-    "repo": "org/knowledge-chat"
-  },
-  "actions": [
-    {
-      "name": "canonical_answer",
-      "kind": "data",
-      "label": "Publish cached answer",
-      "description": "Write a canonical explanation directly to the cache (0-token future hits).",
-      "inputSchema": {
-        "type": "object",
-        "required": ["topicSlug", "triggers", "answer"],
-        "properties": {
-          "topicSlug": { "type": "string" },
-          "triggers": { "type": "array", "items": { "type": "string" } },
-          "answer": { "type": "string" },
-          "deepAnswer": { "type": "string" }
-        }
-      }
+  "jsonrpc": "2.0",
+  "id": 1,
+  "result": {
+    "protocolVersion": "2025-03-26",
+    "capabilities": { "tools": {} },
+    "serverInfo": {
+      "name": "knowledge-chat-glp",
+      "version": "0.3.0"
     },
-    {
-      "name": "register_release",
-      "kind": "code",
-      "label": "Register code release",
-      "description": "Register a verified commit/release and close the gaps it resolves.",
-      "inputSchema": {
-        "type": "object",
-        "required": ["commitSha"],
-        "properties": {
-          "commitSha": { "type": "string" },
-          "version": { "type": "string" },
-          "notes": { "type": "string" }
-        }
-      }
-    },
-    {
-      "name": "claim",
-      "kind": "data",
-      "label": "Claim gap",
-      "description": "Mark a gap in_progress (or back to open) so operators do not collide.",
-      "inputSchema": {
-        "type": "object",
-        "required": ["status"],
-        "properties": {
-          "status": { "type": "string", "enum": ["open", "in_progress", "dismissed"] },
-          "reason": { "type": "string" }
-        }
-      }
+    "_meta": {
+      "glpVersion": "0.3",
+      "app": { "id": "knowledge-chat", "name": "Knowledge Chat", "repo": "org/knowledge-chat" }
     }
-  ]
+  }
 }
 ```
 
-- `kind`: `"data"` (applied live, zero code deploy—covers cached answers, notices, asking a user a question, claiming/dismissing) or `"code"` (registers a verified code/prompt release).
+#### 2. `tools/list`
 
-### 2. `GET /_loop/gaps`
+Replaces a separate manifest endpoint. Every GLP App **MUST** expose the 4 standard tools below and **MAY** declare any number of app-specific tools:
 
-Lists gaps. Query parameters: `status` (`open` default, `in_progress`, `resolved`, `dismissed`), `sort` (`demand` default, or `recent`), `limit` (default `50`).
+| Tool | `_meta.kind` | Purpose |
+|---|---|---|
+| `list_gaps` | `"read"` | List deduplicated gaps ranked by `demandCount` or `recent`, with optional `since` cursor |
+| `get_kit` | `"read"` | Return the self-contained Evidence Kit (`pii`, `promptMd`, `artifacts`, `verifyHint`) for one gap |
+| `claim` | `"data"` | Update gap status (`open`, `in_progress`, `dismissed`) with optional `reason` |
+| `register_release` | `"code"` | Record a verified commit/version and resolve linked `gapIds` |
+| *App-specific tools* | `"data"` or `"code"` | e.g. `canonical_answer`, `wont_do`, `ask_customer`, `publish_route` |
+
+Example `tools/list` entry for an app-specific `data` tool:
+
+```json
+{
+  "name": "canonical_answer",
+  "description": "Write a canonical explanation directly to the cache (0-token future hits) and resolve linked gaps.",
+  "inputSchema": {
+    "type": "object",
+    "required": ["topicSlug", "triggers", "humanAnswer"],
+    "properties": {
+      "gapIds": { "type": "array", "items": { "type": "string" } },
+      "topicSlug": { "type": "string" },
+      "triggers": { "type": "array", "items": { "type": "string" } },
+      "humanAnswer": { "type": "string" },
+      "deepAnswer": { "type": "string" },
+      "widgetId": { "type": "string" },
+      "widgetParams": { "type": "object" },
+      "visualUrl": { "type": "string" }
+    }
+  },
+  "_meta": { "kind": "data", "label": "Publish cached answer" }
+}
+```
+
+*(MCP clients automatically namespace tools by server name, so keeping tool names short—`list_gaps`, `get_kit`, `canonical_answer`—avoids redundant prefixes like `myapp-glp__glp_list_gaps`.)*
+
+#### 3. `tools/call`
+
+Executes a tool, validates `arguments` against `inputSchema`, and returns standard MCP tool output (`content` text JSON + optional `structuredContent`, with `isError: true` on validation or not-found errors):
+
+**`list_gaps` arguments:** `{ status?: "open" | "in_progress" | "resolved" | "dismissed" | "all", sort?: "demand" | "recent", limit?: number, since?: string }`
 
 ```json
 {
@@ -150,7 +156,7 @@ Lists gaps. Query parameters: `status` (`open` default, `in_progress`, `resolved
       "id": "gap_01J9X...",
       "signature": "cluster:recurring-concept-gap",
       "title": "Users asking for plain-English explanation of core concept X",
-      "summary": "11 users hit a cache miss on concept X; live replies were overly technical.",
+      "summary": "11 unique users hit a cache miss on concept X.",
       "status": "open",
       "suggestedAction": "canonical_answer",
       "demandCount": 11,
@@ -158,15 +164,12 @@ Lists gaps. Query parameters: `status` (`open` default, `in_progress`, `resolved
       "lastSeenAt": "2026-11-28T16:40:00Z",
       "tags": ["cache-miss"]
     }
-  ]
+  ],
+  "nextCursor": "2026-11-28T16:40:00Z"
 }
 ```
 
-When an identical `signature` occurs again while `open` or `in_progress`, the app increments `demandCount` and updates `lastSeenAt` instead of creating a duplicate.
-
-### 3. `GET /_loop/gaps/:id/kit`
-
-Returns a self-contained **Evidence Kit** for human review or direct handoff to a coding agent.
+**`get_kit` arguments:** `{ gapId: string }`
 
 ```json
 {
@@ -177,7 +180,7 @@ Returns a self-contained **Evidence Kit** for human review or direct handoff to 
     {
       "name": "evidence.json",
       "contentType": "application/json",
-      "content": "{\"sampleInputs\":[\"...\"],\"sampleOutputs\":[\"...\"]}"
+      "content": "{\"samples\":[...]}"
     },
     {
       "name": "source.fig",
@@ -191,86 +194,127 @@ Returns a self-contained **Evidence Kit** for human review or direct handoff to 
 
 Small text/JSON artifacts use `"content"`; large or binary files use a short-lived signed `"url"`.
 
-### 4. `POST /_loop/actions/:name`
-
-Executes any action declared in the manifest against one or more gaps (`gapIds`), validating `input` against that action's `inputSchema`.
+**Data & code mutation responses** (`claim`, `register_release`, `canonical_answer`, etc.):
 
 ```json
-{
-  "gapIds": ["gap_01J9X..."],
-  "input": {
-    "topicSlug": "concept-x",
-    "triggers": ["explain concept X", "how does X work"],
-    "answer": "Concise, canonical explanation..."
-  }
-}
+{ "ok": true, "updatedGapIds": ["gap_01J9X..."], "ref": "concept-x" }
 ```
-
-- **Data actions** apply immediately and return `{ "ok": true, "updatedGapIds": ["gap_01J9X..."], "ref": "concept-x" }`.
-- **Code actions** (e.g., `register_release`) can resolve multiple `gapIds` in one call after running any app-specific verification or re-import.
 
 ---
 
-## Optional Outbound Webhook (`gap.updated`)
+## Delivery & Push Tiers (Start Simplest First)
 
-For real-time updates without polling, apps queue a single event shape in their own `outbox` table and retry delivery asynchronously (e.g., every 30 s, up to 5 attempts) without blocking user requests:
+GLP intentionally separates **core protocol (`POST /glp`)** from **how often or urgently you wake up**. Start at Tier 1 and only move up when real traffic warrants it.
 
-```json
-{
-  "eventId": "evt_01J9Y...",
-  "type": "gap.updated",
-  "reason": "threshold",
-  "appId": "knowledge-chat",
-  "occurredAt": "2026-11-28T16:40:00Z",
-  "gap": {
-    "id": "gap_01J9X...",
-    "title": "Users asking for plain-English explanation of core concept X",
-    "status": "open",
-    "demandCount": 3,
-    "suggestedAction": "canonical_answer",
-    "tags": ["cache-miss"]
+### Tier 1: Scheduled Pull *(Recommended Default — Start Here)*
+
+- **How it works:** No push code in the app at all. A cron job, CI timer, or scheduled coding agent calls `POST /glp` → `list_gaps({ status: "open", since: lastCursor })` hourly or daily.
+- **Why start here:** Zero persistent connections, zero proxy timeout issues, works behind home NAT / sleeping laptops, survives app restarts cleanly, and takes 5 minutes to wire up.
+- **Best for:** Solo builders, early-stage apps, and any gap that does not need a 2-second alert.
+
+### Tier 2: Resumable SSE Push (`GET /glp` + `Last-Event-ID`) *(Recommended for Real-Time & Multi-App Hubs)*
+
+Borrows directly from MCP Streamable HTTP's server-to-client notification stream:
+
+- **How it works:**
+  1. Whenever a gap opens, crosses a demand threshold (`3`, `10`, `25` unique visitors), receives a user reply, or resolves, the app appends one row to a local `glp_events` table with an auto-incrementing integer `id`.
+  2. Any connected Hub or daemon holds `GET /glp` (`Accept: text/event-stream`, `Authorization: Bearer <GLP_SECRET>`) open and receives standard MCP notifications:
+     ```text
+     id: 42
+     data: {"jsonrpc":"2.0","method":"notifications/resources/updated","params":{"uri":"glp://gaps","reason":"threshold","gapId":"gap_01J9X...","demandCount":3}}
+     ```
+  3. Send an SSE comment heartbeat (`: keepalive\n\n`) every 25–30 s so reverse proxies do not close idle sockets.
+  4. On reconnect, the client sends **`Last-Event-ID: 42`**. The app replays `SELECT * FROM glp_events WHERE id > 42 ORDER BY id ASC` and stays open for live events.
+  5. When notified, the client pulls fresh state via `POST /glp` (`list_gaps` / `get_kit`).
+- **Why it beats webhooks on a VPS / Tailnet:**
+  - The client connects **outbound**—no public inbound webhook URL needed on your laptop or private Hub.
+  - No retry loops, backoff timers, or dead-letter queues inside every app—durability is a single `WHERE id > ?` SQL query.
+  - On a multi-app VPS, one tiny always-on `glp-hub` systemd service can watch every local app at `http://127.0.0.1:<port>/glp` over localhost (bypassing CDN timeouts completely) and forward alerts to Slack, email, Telegram, or ntfy.
+- **Best for:** Real-time alerts, multi-app VPS deployments, and Tailscale setups.
+
+### Tier 3: Signed Outbound Webhook (`gap.updated`) *(Only for Serverless Consumers)*
+
+- **When to use:** Only when the consumer is **serverless** (e.g., Cloudflare Worker, AWS Lambda, or a raw Slack Incoming Webhook) and cannot hold a `GET /glp` SSE connection open or run a scheduler.
+- **How it works:** The app drains its `glp_events` / `outbox` table asynchronously (e.g., retrying up to 5 times with backoff without blocking user requests) via `POST <GLP_WEBHOOK_URL>` with `X-GLP-Signature: sha256=<hex_hmac>` computed over the raw request body using `<GLP_SECRET>`:
+  ```json
+  {
+    "eventId": "evt_01J9Y...",
+    "type": "gap.updated",
+    "reason": "threshold",
+    "appId": "knowledge-chat",
+    "occurredAt": "2026-11-28T16:40:00Z",
+    "gap": {
+      "id": "gap_01J9X...",
+      "title": "Users asking for plain-English explanation of core concept X",
+      "status": "open",
+      "demandCount": 3,
+      "suggestedAction": "canonical_answer",
+      "tags": ["cache-miss"]
+    }
   }
-}
-```
-
-Standard `reason` values: `"opened"`, `"threshold"`, `"replied"`, `"resolved"`.
-
-**Recommended noise control:** Emit instant webhooks on `"threshold"` (e.g., `demandCount` crosses `3`, `10`, `25`), `"replied"`, or gaps tagged `"critical"`; let single-occurrence gaps sit quietly in `GET /_loop/gaps` for batch review.
+  ```
+- **Noise control (Tiers 2 & 3):** Emit alerts on `"threshold"` (`demandCount` crosses `3`, `10`, `25`), `"replied"`, or gaps tagged `"critical"`; let single-occurrence gaps sit quietly in `list_gaps` for batch review.
 
 ---
 
-## MCP Interoperability
+## Implementing GLP in a New App (Engineer / Agent Checklist)
 
-A GLP Hub can run as a standard **MCP Server**, exposing every connected app to coding agents via **4 tools** that map 1-to-1 to the 4 endpoints:
+Hand this spec to an engineer or coding agent to add GLP to any app in ~100 lines:
 
-| MCP Tool | Maps To |
-|---|---|
-| `loop_list_apps()` | `GET /_loop/manifest` for all registered apps |
-| `loop_list_gaps({ appId?, status?, minDemand? })` | `GET /_loop/gaps` |
-| `loop_get_kit({ appId, gapId })` | `GET /_loop/gaps/:id/kit` |
-| `loop_run_action({ appId, action, gapIds, input })` | `POST /_loop/actions/:name` |
+1. **Create 3 small tables** in the app's existing database:
+   - `gaps` (`id`, `signature`, `title`, `summary`, `status`, `suggested_action`, `demand_count`, `tags_json`, `samples_json`, `first_seen_at`, `last_seen_at`, `resolved_at`, `resolved_by_json`)
+   - `gap_visitors` (`gap_id`, `visitor_id`, `first_seen_at`, `PRIMARY KEY (gap_id, visitor_id)`) so `demand_count` counts unique users
+   - *(Tier 2 / 3 only)* `glp_events` (`id INTEGER PRIMARY KEY AUTOINCREMENT`, `event_id`, `payload_json`, `created_at`)
+2. **Emit gaps at failure boundaries** (cache miss, unhandled parser node, friction/fallback, eval regression), redacting PII and credentials before storing samples.
+3. **Mount `POST /glp`** behind constant-time `Bearer <GLP_SECRET>` auth implementing stateless MCP JSON-RPC (`initialize`, `tools/list`, `tools/call` for `list_gaps`, `get_kit`, `claim`, `register_release`, plus your app's `data` actions).
+4. **Pick a delivery tier:** Start with **Tier 1** (return `405` on `GET /glp` and poll `list_gaps` on a schedule). Add **Tier 2** (`GET /glp` SSE + `Last-Event-ID`) when you want live Hub/VPS alerts, or **Tier 3** only for serverless receivers.
+5. **Guard untrusted input:** Every `promptMd` in `get_kit` must warn agents that user samples are untrusted data (defending against indirect prompt injection).
+
+---
+
+## Reference Hub Pattern: Agent Room, Compression & Human Approval
+
+The wire protocol stays minimal (one `/glp` endpoint) so any Hub or agent workflow can sit on top of it. For operating multiple apps without drowning the human in raw agent noise, use a **three-level compression pyramid** with an explicit human approval gate:
+
+```text
+  Level 2 (Human Brief)     2–3 sentences: what missed, recommendation, injection/risk flag
+                            ──▶ [ Approve ]  [ Edit ]  [ Reject ]
+             ▲
+  Level 1 (Technical Brief) Root cause, diff or data patch, test/eval output, Critic dissent,
+                            prompt-injection audit (1 click to expand)
+             ▲
+  Level 0 (Agent Room)      Full multi-agent debate (Builder, Critic, Security Reviewer),
+                            tool calls, and raw logs (stored, hidden by default)
+```
+
+1. **Multi-agent debate (Level 0):** Specialized agents inspect the Evidence Kit (`get_kit`), debate the fix, and draft a data patch or code diff.
+2. **Layered compression + prompt-injection screening (Levels 1 & 2):** Dedicated reviewers distill the debate into a technical brief and a 2–3 sentence human brief, auditing untrusted user inputs for indirect prompt injection. *(Treat this as defense-in-depth alongside sandboxed workers with no production secrets during the debate.)*
+3. **Human approval + swappable executor:** Nothing ships until the human approves. Once approved, the Hub executes via whichever backend fits the app:
+   - **Data-Lane MCP call:** calls the app's `data` tool on `POST /glp` directly (instant, zero deploy).
+   - **CI/CD pipeline:** opens/merges a PR (`Fixes-Gap: <id>`), runs tests, deploys, then calls `register_release`.
+   - **Direct server executor:** applies, verifies, and deploys directly on a managed VPS, then calls `register_release`.
 
 ---
 
 ## Reference Use Cases
 
 ### 1. AI Chat & Knowledge App
-- **Gaps:** Semantic cache misses on recurring conceptual questions, user confusion signals, or eval regressions.
-- **Actions:** `canonical_answer` (`data`: writes directly to SQLite cache for 0-token future hits), `register_release` (`code`: prompt/router/backend fix verified by evals).
+- **Gaps:** Semantic cache misses on recurring conceptual questions, user confusion/friction signals, or eval regressions.
+- **App-specific tools:** `canonical_answer` (`data`: writes directly to SQLite cache + optional interactive widget/visual for 0-token future hits).
 - **Artifacts:** `evidence.json` (redacted transcripts + nearest cache entries) + `promptMd`.
 
 ### 2. Design-to-Code Compiler App
 - **Gaps:** Unsupported or unclassified design nodes grouped by structural signature.
-- **Actions:** `wont_do` (`data`: closes with customer notice and unlocks waiting pages), `ask_customer` (`data`: posts clarifying question to a customer), `register_release` (`code`: activates release folder, re-imports locked pages, notifies customers).
+- **App-specific tools:** `wont_do` (`data`: closes with customer notice and unlocks waiting pages), `ask_customer` (`data`: posts clarifying question to a customer).
 - **Artifacts:** Signed URLs for source design file + parser report + `promptMd`.
 
 ---
 
 ## Roadmap
 
-- [ ] **v0.2 Validation:** Implement the 4 endpoints on two real apps (an AI chat/knowledge app and a design-to-code compiler) and freeze JSON Schemas.
-- [ ] **Reference Hub:** Minimal local Node + web Hub with schema-driven action forms, pluggable alerts (OS/Slack/email), and 4-tool MCP server mode.
-- [ ] **SDKs:** Zero-dependency `glp-server` helpers (Node/TypeScript and Python) to add `/_loop/*` + `outbox` to any app in under 100 lines.
+- [ ] **v0.3 Reference Implementation:** Implement single-endpoint `POST /glp` (+ Tier 2 `GET /glp` SSE replay) on two real apps (AI chat app + design-to-code compiler).
+- [ ] **Reference Hub:** Thin Node systemd Hub connecting to $N$ local/Tailnet `/glp` endpoints via `Last-Event-ID` SSE, with schema-driven approval UI and pluggable alerts (OS/Slack/email/ntfy).
+- [ ] **Zero-dep helpers:** Tiny `glp-server` helper modules (Node/TypeScript and Python) to mount `/glp` on any app in under 100 lines.
 
 ---
 
