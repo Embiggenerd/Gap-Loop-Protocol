@@ -1,19 +1,18 @@
-# Gap Loop (GLP)
+# Gap Loop Protocol (GLP)
 
-> **A lightweight MCP tool convention that lets any running application expose unhandled gaps and reproducible fix kits on one `/glp` endpoint—so coding agents and operator hubs can inspect, approve, and ship verified data fixes or code releases straight back into production.**
+> **An open, application-layer protocol built on MCP that lets any running application expose unhandled gaps and reproducible fix kits on one `/glp` endpoint—so coding agents and operator hubs can inspect, approve, and ship verified data fixes or code releases straight back into production.**
 
-*Status: Draft Convention v0.3 · Written as both a spec and an implementation guide for engineers and coding agents*
+*Status: Draft Specification v0.3 · Written as both a wire/schema spec and an implementation guide for engineers and coding agents*
 
 ---
 
-## Why Gap Loop?
+## Why GLP?
 
 Every production app—especially AI-powered apps—hits **gaps**: an AI gives a mediocre answer to a recurring question, a parser hits an unsupported file feature, a workflow misses an edge case.
 
 Today, every app builds its own fragile admin inbox, alert scripts, bug-export glue, and release hooks. Connecting $N$ production apps to $M$ operator tools creates an **$N \times M$ integration problem**.
 
-The **[Model Context Protocol (MCP)](https://modelcontextprotocol.io)** already defines the wire transport (JSON-RPC 2.0 over Streamable HTTP, `initialize`, `tools/list`, `tools/call`, and SSE notifications).  
-**GLP is not a new wire protocol.** It is a **3-tool MCP convention** (plus each app's own typed fix tools) that closes the operational loop between a running application and the operator (human + coding agents) improving it:
+The **[Model Context Protocol (MCP)](https://modelcontextprotocol.io)** already solves the transport and tool-calling layer (JSON-RPC 2.0 over Streamable HTTP, `initialize`, `tools/list`, `tools/call`, and SSE). **GLP layers an application-level feedback-loop protocol on top of MCP**—the same way OIDC builds on OAuth 2.0, or MCP itself builds on JSON-RPC 2.0. MCP provides the wire framing; GLP standardizes the interoperable contract between independent apps and hubs/agents: 3 core tool schemas (`list_gaps`, `get_kit`, `update_gaps`), a shared gap state machine, PII-bounded Evidence Kits, and gap-update notifications:
 
 ```text
              ┌──────────── gap + fix kit (via /glp) ────────────┐
@@ -76,7 +75,7 @@ Every GLP-enabled app mounts standard **MCP Streamable HTTP** at **`/glp`** (or,
 
 ---
 
-## MCP Tool Convention (v0.3)
+## Protocol Specification (v0.3)
 
 ### Endpoint & Auth
 
@@ -311,7 +310,7 @@ For operating multiple apps without drowning the human in raw agent noise, put a
 
 ## Roadmap & Implementation Status
 
-- [x] **v0.3 Spec:** 3-tool MCP convention (`list_gaps`, `get_kit`, `update_gaps` + typed app tools) on `/glp`, standard MCP `annotations`, and 3-tier delivery ladder.
+- [x] **v0.3 Spec:** Application-layer protocol built on MCP (`list_gaps`, `get_kit`, `update_gaps` + typed app tools on `/glp`), standard MCP `annotations`, and 3-tier delivery ladder.
 - [x] **Reference App (`chat-api`):** Live `POST /glp` + Tier 2 `GET /glp` SSE replay implementation.
 - [ ] **Migrate `hub-slack`:** `hub-slack/src/glp-client.js` currently still targets the legacy v0.2 `/_loop/*` REST endpoints and needs updating to call `POST /glp` JSON-RPC + `GET /glp` SSE.
 - [ ] **Zero-dep helpers:** Tiny `glp-server` helper modules (Node/TypeScript and Python) to mount `/glp` on any app in under 100 lines.
